@@ -1,0 +1,36 @@
+name: Build Linux binary
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [offline-symbols]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Show version
+        run: ./target/release/ntoseye --version
+      - name: Package
+        run: |
+          mkdir -p out
+          cp target/release/ntoseye out/ntoseye
+          chmod +x out/ntoseye
+          tar -C out -czf ntoseye-offline-x86_64-linux.tar.gz ntoseye
+          sha256sum ntoseye-offline-x86_64-linux.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ntoseye-offline-linux
+          path: |
+            ntoseye-offline-x86_64-linux.tar.gz
+            SHA256SUMS
+          retention-days: 7

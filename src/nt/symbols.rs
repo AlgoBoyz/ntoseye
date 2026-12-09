@@ -64,6 +64,20 @@ const DEFAULT_SYMBOL_SERVER: &str = "https://msdl.microsoft.com/download/symbols
 /// server whatever their position (see `resolve_local_sources`).
 static DEFAULT_SYMBOL_SOURCES: LazyLock<Vec<SymbolSource>> = LazyLock::new(|| {
     let mut sources = vec![SymbolSource::Cache];
+    // Offline mode: never contact a symbol server; only the cache and the
+    // `--sympath-append` directories are searched. For air-gapped hosts and
+    // for keeping an unreachable network from delaying every attach.
+    if env::switch_on("NTOSEYE_OFFLINE") {
+        sources.extend(
+            SYMPATH_APPEND
+                .get()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(SymbolSource::LocalDirectory),
+        );
+        return sources;
+    }
     let servers = PDB_SERVERS.get().cloned().unwrap_or_default();
     sources.extend(servers.into_iter().map(SymbolSource::Http));
     sources.extend(
