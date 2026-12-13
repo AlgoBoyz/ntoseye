@@ -1708,7 +1708,7 @@ fn execute_lifted_site(
 }
 
 /// Whether the instruction at `rip` stores the flags register in memory:
-/// `pushf`, `pushfw`, `pushfd` or `pushfq`.
+/// `pushf`, `pushfd` or `pushfq`.
 ///
 /// A trap-flag step of one pushes the debugger's own `TF` into the target's
 /// stack frame. The frame survives the step, and its epilogue `popfq` restores
@@ -1733,7 +1733,7 @@ fn instruction_pushes_flags(debugger: &Target, rip: u64, cr3: Option<u64>) -> bo
     let instruction = Decoder::with_ip(bitness, &bytes, rip, DecoderOptions::NONE).decode();
     matches!(
         instruction.mnemonic(),
-        Mnemonic::Pushf | Mnemonic::Pushfw | Mnemonic::Pushfd | Mnemonic::Pushfq
+        Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq
     )
 }
 
