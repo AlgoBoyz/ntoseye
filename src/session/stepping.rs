@@ -57,6 +57,26 @@ impl Session {
         Ok(outcome)
     }
 
+    /// Whether the instruction at the PC must be stepped without the trap
+    /// flag: the backend cannot step with it at all (Windows' hypervisor), or
+    /// it stores the flags register, so a trap-flag step would push the
+    /// debugger's own `TF` into the target's stack for a later `popf` to
+    /// restore (see [`instruction_pushes_flags`]).
+    fn step_must_avoid_trap(&mut self) -> Result<bool> {
+        if self.backend.single_step_unsafe() {
+            return Ok(true);
+        }
+        let regs = self.backend.read_registers()?;
+        let rip = self
+            .register_map
+            .read_u64(self.target.arch().pc_register(), &regs)?;
+        let cr3 = self
+            .register_map
+            .read_u64(self.target.arch().dtb_register(), &regs)
+            .ok();
+        Ok(instruction_pushes_flags(&self.target, rip, cr3))
+    }
+
     /// [`Self::step`], saying whether the vCPU was diverted: resumed alone,
     /// it reached no successor and was broken in on elsewhere, in an
     /// interrupt handler that waits on a held vCPU. Stepping on from there
@@ -120,18 +140,23 @@ impl Session {
         } else {
             match self.step_over_site_at_pc()? {
                 Some(stepped) => stepped,
-                None if self.backend.single_step_unsafe() => step_without_trap(
-                    self.backend.as_mut(),
-                    &self.register_map,
-                    &self.target,
-                    &self.breakpoints,
-                    &self.current_thread,
-                )?,
-                None => match self.trap_flag_step(false)? {
-                    None => RunPast::Reached,
-                    // Another thread's stop came first, and is the step's.
-                    Some(outcome) => return Ok((outcome, RunPast::Reached)),
-                },
+                None => {
+                    if self.step_must_avoid_trap()? {
+                        step_without_trap(
+                            self.backend.as_mut(),
+                            &self.register_map,
+                            &self.target,
+                            &self.breakpoints,
+                            &self.current_thread,
+                        )?
+                    } else {
+                        match self.trap_flag_step(false)? {
+                            None => RunPast::Reached,
+                            // Another thread's stop came first, and is the step's.
+                            Some(outcome) => return Ok((outcome, RunPast::Reached)),
+                        }
+                    }
+                }
             }
         };
         for id in self.breakpoints.one_shot_hit_ids() {
@@ -1653,7 +1678,8 @@ fn step_over_hardware_site(
 
 /// Execute the instruction at `rip` of `thread`, whose registers are
 /// `regs`, under a site already lifted: single-step it, or where a single
-/// step is unsafe (the Windows hypervisor), run the vCPU alone past it.
+/// step is unsafe (the Windows hypervisor, or an instruction that stores the
+/// flags register), run the vCPU alone past it.
 fn execute_lifted_site(
     backend: &mut dyn DebugBackend,
     register_map: &RegisterMap,
@@ -1664,7 +1690,7 @@ fn execute_lifted_site(
     rip: u64,
     cr3: Option<u64>,
 ) -> Result<RunPast> {
-    if backend.single_step_unsafe() {
+    if backend.single_step_unsafe() || instruction_pushes_flags(debugger, rip, cr3) {
         run_past_site(
             backend,
             register_map,
@@ -1679,6 +1705,36 @@ fn execute_lifted_site(
         step_one_and_clear_tf(debugger.arch(), backend, register_map, &debugger.interrupt)
             .map(|()| RunPast::Reached)
     }
+}
+
+/// Whether the instruction at `rip` stores the flags register in memory:
+/// `pushf`, `pushfw`, `pushfd` or `pushfq`.
+///
+/// A trap-flag step of one pushes the debugger's own `TF` into the target's
+/// stack frame. The frame survives the step, and its epilogue `popfq` restores
+/// the leaked `TF` to the processor, which then raises a `#DB` after the next
+/// instruction, on an execution that never asked to be single-stepped. EAAC's
+/// VM frame does exactly this: its gate is `pushfq; lea rsp,[rsp-0x210]`, and
+/// its epilogue `push [rsp+0x58]; popfq; jmp` turns a leaked `TF` into a
+/// `0x3B` (`SYSTEM_SERVICE_EXCEPTION`) on the `jmp` that follows.
+fn instruction_pushes_flags(debugger: &Target, rip: u64, cr3: Option<u64>) -> bool {
+    if debugger.arch().family() != Family::X86 {
+        return false;
+    }
+    let mut bytes = [0u8; 16];
+    if debugger
+        .address_space(code_root(debugger, cr3, rip))
+        .read_bytes(VirtAddr(rip), &mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    let bitness = debugger.code_bitness(VirtAddr(rip));
+    let instruction = Decoder::with_ip(bitness, &bytes, rip, DecoderOptions::NONE).decode();
+    matches!(
+        instruction.mnemonic(),
+        Mnemonic::Pushf | Mnemonic::Pushfw | Mnemonic::Pushfd | Mnemonic::Pushfq
+    )
 }
 
 /// The stack pointer of the execution at `regs` when an interrupt it took on

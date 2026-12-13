@@ -3,7 +3,7 @@ name: Build Linux binary
 on:
   workflow_dispatch:
   push:
-    branches: [offline-symbols]
+    branches: [offline-symbols, tf-fix]
 
 permissions:
   contents: read
@@ -33,4 +33,18 @@ jobs:
           path: |
             ntoseye-offline-x86_64-linux.tar.gz
             SHA256SUMS
+          retention-days: 7
+      # The Python SDK is the same Rust code as an extension module; building
+      # its wheel here is what lets a test host install this branch's debugger
+      # without a local Rust toolchain.
+      - name: Build Python wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          args: --release --locked --out dist --compatibility linux
+          rust-toolchain: stable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ntoseye-sdk-wheel
+          path: python/dist/*.whl
           retention-days: 7
